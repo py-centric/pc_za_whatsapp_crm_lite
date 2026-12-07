@@ -1,0 +1,15 @@
+[project]
+name = "pc_za_whatsapp_crm_lite"
+layer = "layer3_consumer_blueprints"
+layer_code = "L3"
+version = "0.1.0"
+engagement_tier = "client"
+license_posture = "osi-permissive"
+license = "MIT"
+spec = "docs/subsystems/layer3_consumer_blueprints/pc_za_whatsapp_crm_lite.md"
+
+[surfaces]
+ui = { status = "active", target = "php82-afrihost-wp" }
+tui = { status = "none", target = "none" }
+cli = { status = "active", target = "php-cli" }
+mcp = { status = "none", target = "none" }

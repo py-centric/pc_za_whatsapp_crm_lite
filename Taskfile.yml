@@ -1,0 +1,25 @@
+version: '3'
+tasks:
+  install:
+    cmds:
+      - php -v
+  fmt:
+    cmds:
+      - echo "PHP stdlib ready"
+  lint:
+    cmds:
+      - find src public wordpress tests -name '*.php' -exec php -l {} +
+  test:fast:
+    cmds:
+      - php tests/run_tests.php
+  test:
+    cmds:
+      - php tests/run_tests.php
+  audit:
+    cmds:
+      - python3 -c "import pathlib; bad=[str(p) for p in pathlib.Path('.').rglob('*') if p.is_file() and p.suffix in ('.php','.md','.toml','.yml','.html') and ('\u2014' in p.read_text(errors='ignore') or '\u2013' in p.read_text(errors='ignore'))]; assert not bad, bad; print('OK: 0 em/en-dashes')"
+  clean:
+    cmds:
+      - rm -f data/*.sqlite
+  ci:
+    deps: [lint, test, audit]
