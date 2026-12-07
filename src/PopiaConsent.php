@@ -49,13 +49,19 @@ final class PopiaConsent implements \JsonSerializable
         }
         $id = self::generateUuid();
         $encrypted = self::fernetEncrypt($pii, $fernetKey);
-        $blindIndex = self::computeBlindIndex($pii);
+        $blindIndex = self::computeBlindIndex($pii, $fernetKey);
         return new self($id, $user, $timestamp, $encrypted, $blindIndex);
     }
 
-    public static function computeBlindIndex(string $pii): string
+    public static function computeBlindIndex(string $pii, string $fernetKey): string
     {
-        return hash('sha256', trim($pii));
+        $keyBytes = base64_decode($fernetKey, true);
+        if ($keyBytes === false || strlen($keyBytes) !== 32) {
+            throw new \InvalidArgumentException('Fernet key must be 32-byte base64-encoded');
+        }
+        // Use the signing key (first 16 bytes) as the blind index pepper
+        $signingKey = substr($keyBytes, 0, 16);
+        return hash_hmac('sha256', $pii, $signingKey);
     }
 
     public static function fromDatabase(
@@ -92,7 +98,7 @@ final class PopiaConsent implements \JsonSerializable
 
     public function verifyBlindIndex(string $fernetKey, string $pii): bool
     {
-        $computedIndex = self::computeBlindIndex($pii);
+        $computedIndex = self::computeBlindIndex($pii, $fernetKey);
         return hash_equals($this->blindIndex, $computedIndex);
     }
 

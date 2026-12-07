@@ -160,7 +160,9 @@ echo "\n=== CrmStore Tests (SQLite in-memory) ===\n";
 
 if (!extension_loaded('pdo_sqlite')) {
     echo "  ⊘ Skipped: pdo_sqlite extension not available\n";
+    $skippedSqlite = true;
 } else {
+    $skippedSqlite = false;
     $store = CrmStore::createSqlite($fernetKey);
 
     $c1 = PopiaConsent::create('test1@example.com', '+27820000001', $fernetKey);
