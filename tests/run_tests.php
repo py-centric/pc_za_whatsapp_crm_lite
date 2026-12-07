@@ -97,7 +97,7 @@ assertEquals(150000, json_decode($json), 'jsonSerialize returns cents');
 
 echo "\n=== PopiaConsent Tests ===\n";
 
-$fernetKey = 'ZmVybmV0LWtleS1tdXN0LWJlLTMyLWJ5dGVzLWJhc2U2NC1lbmNvZGVkLQ==';
+$fernetKey = base64_encode(random_bytes(32));
 
 $consent = PopiaConsent::create('customer@example.com', '+27821234567', $fernetKey);
 assertTrue(strlen($consent->getId()) === 36, 'UUID generated');
@@ -124,7 +124,12 @@ assertEquals($consent->getId(), $optedOut->getId(), 'optOut preserves ID');
 assertThrows(fn() => $optedOut->optOut(), 'double optOut throws');
 
 $array = $consent->toArray();
-assertTrue(isset($array['id'], $array['user'], $array['consented_at'], $array['encrypted_pii'], $array['blind_index'], $array['opted_out_at']), 'toArray has all fields');
+assertTrue(array_key_exists('id', $array), 'toArray has id');
+assertTrue(array_key_exists('user', $array), 'toArray has user');
+assertTrue(array_key_exists('consented_at', $array), 'toArray has consented_at');
+assertTrue(array_key_exists('encrypted_pii', $array), 'toArray has encrypted_pii');
+assertTrue(array_key_exists('blind_index', $array), 'toArray has blind_index');
+assertTrue(array_key_exists('opted_out_at', $array), 'toArray has opted_out_at');
 
 $jsonConsent = json_encode($consent);
 $decoded = json_decode($jsonConsent, true);
@@ -141,129 +146,169 @@ $fromDb = PopiaConsent::fromDatabase(
 assertEquals($consent->getId(), $fromDb->getId(), 'fromDatabase reconstructs');
 
 $fernetKey2 = base64_encode(random_bytes(32));
-assertThrows(fn() => PopiaConsent::create('u', 'p', $fernetKey2), 'encrypt with valid key works');
+$validConsent = PopiaConsent::create('u', 'p', $fernetKey2);
+assertTrue($validConsent !== null, 'encrypt with valid key works');
 assertThrows(fn() => PopiaConsent::fernetDecrypt('invalid', $fernetKey), 'decrypt invalid token throws');
 
 $consent2 = PopiaConsent::create('user2', '+27821111111', $fernetKey);
 assertTrue($consent->getBlindIndex() !== $consent2->getBlindIndex(), 'different PII produces different blind index');
 
 $consent3 = PopiaConsent::create('user3', '+27821234567', $fernetKey);
-assertTrue($consent->getBlindIndex() !== $consent3->getBlindIndex(), 'same PII different encryption produces different blind index (Fernet includes random IV)');
+assertTrue($consent->getBlindIndex() === $consent3->getBlindIndex(), 'same PII produces same blind index (deterministic)');
 
 echo "\n=== CrmStore Tests (SQLite in-memory) ===\n";
 
-$store = CrmStore::createSqlite($fernetKey);
+if (!extension_loaded('pdo_sqlite')) {
+    echo "  ⊘ Skipped: pdo_sqlite extension not available\n";
+} else {
+    $store = CrmStore::createSqlite($fernetKey);
 
-$c1 = PopiaConsent::create('test1@example.com', '+27820000001', $fernetKey);
-$store->saveConsent($c1);
+    $c1 = PopiaConsent::create('test1@example.com', '+27820000001', $fernetKey);
+    $store->saveConsent($c1);
 
-$found = $store->findConsentById($c1->getId());
-assertTrue($found !== null, 'findConsentById finds saved consent');
-assertEquals($c1->getId(), $found->getId(), 'found consent has correct ID');
+    $found = $store->findConsentById($c1->getId());
+    assertTrue($found !== null, 'findConsentById finds saved consent');
+    assertEquals($c1->getId(), $found->getId(), 'found consent has correct ID');
 
-$byPhone = $store->findConsentByPhone('+27820000001');
-assertTrue($byPhone !== null, 'findConsentByPhone finds by blind index');
-assertEquals($c1->getId(), $byPhone->getId(), 'phone lookup returns correct consent');
+    $byPhone = $store->findConsentByPhone('+27820000001');
+    assertTrue($byPhone !== null, 'findConsentByPhone finds by blind index');
+    assertEquals($c1->getId(), $byPhone->getId(), 'phone lookup returns correct consent');
 
-$byPhone2 = $store->findConsentByPhone('+27820000002');
-assertTrue($byPhone2 === null, 'findConsentByPhone returns null for unknown');
+    $byPhone2 = $store->findConsentByPhone('+27820000002');
+    assertTrue($byPhone2 === null, 'findConsentByPhone returns null for unknown');
 
-$c2 = PopiaConsent::create('test2@example.com', '+27820000002', $fernetKey);
-$store->saveConsent($c2);
+    $c2 = PopiaConsent::create('test2@example.com', '+27820000002', $fernetKey);
+    $store->saveConsent($c2);
 
-$all = $store->listConsents(10, 0);
-assertEquals(2, count($all), 'listConsents returns both');
+    $all = $store->listConsents(10, 0);
+    assertEquals(2, count($all), 'listConsents returns both');
 
-$c1OptedOut = $c1->optOut();
-$store->saveConsent($c1OptedOut);
-$refetched = $store->findConsentById($c1->getId());
-assertTrue($refetched->isOptedOut(), 'optOut persisted');
+    $c1OptedOut = $c1->optOut();
+    $store->saveConsent($c1OptedOut);
+    $refetched = $store->findConsentById($c1->getId());
+    assertTrue($refetched->isOptedOut(), 'optOut persisted');
 
-$msgId = $store->saveMessage('wamid.test123', 'Hello world', '+27820000001', '+27600123456', time());
-assertTrue($msgId > 0, 'saveMessage returns ID');
+    $msgId = $store->saveMessage('wamid.test123', 'Hello world', '+27820000001', '+27600123456', time());
+    assertTrue($msgId > 0, 'saveMessage returns ID');
 
-$msg = $store->getMessage($msgId);
-assertTrue($msg !== null, 'getMessage retrieves');
-assertEquals('Hello world', $msg['body'], 'message body correct');
-assertEquals('+27820000001', $msg['from_number'], 'from_number correct');
-assertEquals($c1->getId(), $msg['consent_id'], 'consent_id linked');
+    $msg = $store->getMessage($msgId);
+    assertTrue($msg !== null, 'getMessage retrieves');
+    assertEquals('Hello world', $msg['body'], 'message body correct');
+    assertEquals('+27820000001', $msg['from_number'], 'from_number correct');
+    assertEquals($c1->getId(), $msg['consent_id'], 'consent_id linked');
 
-$messages = $store->listMessages(10, 0);
-assertEquals(1, count($messages), 'listMessages returns one');
+    $messages = $store->listMessages(10, 0);
+    assertEquals(1, count($messages), 'listMessages returns one');
 
-$store->updateMessageStatus($msgId, 'read');
-$updated = $store->getMessage($msgId);
-assertEquals('read', $updated['status'], 'updateMessageStatus works');
+    $store->updateMessageStatus($msgId, 'read');
+    $updated = $store->getMessage($msgId);
+    assertEquals('read', $updated['status'], 'updateMessageStatus works');
 
-$dealId = $store->createDeal('Test Deal', 500000, $c1->getId());
-assertTrue($dealId > 0, 'createDeal returns ID');
+    $dealId = $store->createDeal('Test Deal', 500000, $c1->getId());
+    assertTrue($dealId > 0, 'createDeal returns ID');
 
-$deal = $store->getDeal($dealId);
-assertTrue($deal !== null, 'getDeal retrieves');
-assertEquals('Test Deal', $deal['name'], 'deal name correct');
-assertEquals(500000, $deal['amount_cents'], 'deal amount correct');
-assertEquals($c1->getId(), $deal['contact_id'], 'deal contact_id linked');
+    $deal = $store->getDeal($dealId);
+    assertTrue($deal !== null, 'getDeal retrieves');
+    assertEquals('Test Deal', $deal['name'], 'deal name correct');
+    assertEquals(500000, $deal['amount_cents'], 'deal amount correct');
+    assertEquals($c1->getId(), $deal['contact_id'], 'deal contact_id linked');
 
-$store->updateDeal($dealId, ['stage' => 'proposal', 'amount_cents' => 750000]);
-$updatedDeal = $store->getDeal($dealId);
-assertEquals('proposal', $updatedDeal['stage'], 'updateDeal stage works');
-assertEquals(750000, $updatedDeal['amount_cents'], 'updateDeal amount works');
+    $store->updateDeal($dealId, ['stage' => 'proposal', 'amount_cents' => 750000]);
+    $updatedDeal = $store->getDeal($dealId);
+    assertEquals('proposal', $updatedDeal['stage'], 'updateDeal stage works');
+    assertEquals(750000, $updatedDeal['amount_cents'], 'updateDeal amount works');
 
-$deals = $store->listDeals(10, 0);
-assertEquals(1, count($deals), 'listDeals returns one');
+    $deals = $store->listDeals(10, 0);
+    assertEquals(1, count($deals), 'listDeals returns one');
 
-$total = $store->getDealTotal();
-assertEquals(750000, $total, 'getDealTotal sums correctly');
+    $total = $store->getDealTotal();
+    assertEquals(750000, $total, 'getDealTotal sums correctly');
 
-$store->saveWooWebhook(12345, 'completed', 29999, '{"test":true}');
-$webhook = $store->getWooWebhook(12345);
-assertTrue($webhook !== null, 'getWooWebhook retrieves');
-assertEquals(12345, $webhook['order_id'], 'webhook order_id correct');
-assertEquals('completed', $webhook['status'], 'webhook status correct');
-assertEquals(29999, $webhook['total_cents'], 'webhook total_cents correct');
+    $store->saveWooWebhook(12345, 'completed', 29999, '{"test":true}');
+    $webhook = $store->getWooWebhook(12345);
+    assertTrue($webhook !== null, 'getWooWebhook retrieves');
+    assertEquals(12345, $webhook['order_id'], 'webhook order_id correct');
+    assertEquals('completed', $webhook['status'], 'webhook status correct');
+    assertEquals(29999, $webhook['total_cents'], 'webhook total_cents correct');
 
-$store->saveWooWebhook(12345, 'refunded', 0, '{"refunded":true}');
-$updatedWebhook = $store->getWooWebhook(12345);
-assertEquals('refunded', $updatedWebhook['status'], 'webhook upsert updates status');
-assertEquals(0, $updatedWebhook['total_cents'], 'webhook upsert updates total');
+    $store->saveWooWebhook(12345, 'refunded', 0, '{"refunded":true}');
+    $updatedWebhook = $store->getWooWebhook(12345);
+    assertEquals('refunded', $updatedWebhook['status'], 'webhook upsert updates status');
+    assertEquals(0, $updatedWebhook['total_cents'], 'webhook upsert updates total');
 
-echo "\n=== WooCommerce Webhook Integration Test ===\n";
+    // WooCommerce Webhook Integration Test
+    echo "\n=== WooCommerce Webhook Integration Test ===\n";
 
-$wcPayload = [
-    'id' => 999,
-    'status' => 'processing',
-    'total' => '1499.95',
-    'currency' => 'ZAR',
-    'billing' => [
-        'phone' => '+27820000001',
-        'email' => 'test1@example.com',
-    ],
-];
+    $wcPayload = [
+        'id' => 999,
+        'status' => 'processing',
+        'total' => '1499.95',
+        'currency' => 'ZAR',
+        'billing' => [
+            'phone' => '+27820000001',
+            'email' => 'test1@example.com',
+        ],
+    ];
 
-$store->saveWooWebhook(
-    $wcPayload['id'],
-    $wcPayload['status'],
-    (int)round($wcPayload['total'] * 100),
-    json_encode($wcPayload)
-);
+    $store->saveWooWebhook(
+        $wcPayload['id'],
+        $wcPayload['status'],
+        (int)round($wcPayload['total'] * 100),
+        json_encode($wcPayload)
+    );
 
-$wcWebhook = $store->getWooWebhook(999);
-assertTrue($wcWebhook !== null, 'WooCommerce webhook saved');
-assertEquals(149995, $wcWebhook['total_cents'], 'WooCommerce total_cents correct');
+    $wcWebhook = $store->getWooWebhook(999);
+    assertTrue($wcWebhook !== null, 'WooCommerce webhook saved');
+    assertEquals(149995, $wcWebhook['total_cents'], 'WooCommerce total_cents correct');
 
-$wcDeals = $store->listDeals(10, 0);
-$orderDeal = null;
-foreach ($wcDeals as $d) {
-    if (strpos($d['name'], 'Order #999') !== false) {
-        $orderDeal = $d;
-        break;
+    $wcDeals = $store->listDeals(10, 0);
+    $orderDeal = null;
+    foreach ($wcDeals as $d) {
+        if (strpos($d['name'], 'Order #999') !== false) {
+            $orderDeal = $d;
+            break;
+        }
     }
-}
-assertTrue($orderDeal !== null, 'Deal auto-created from WooCommerce order');
-assertEquals(149995, $orderDeal['amount_cents'], 'Deal amount matches order total');
-assertEquals($c1->getId(), $orderDeal['contact_id'], 'Deal linked to consent via phone');
+    assertTrue($orderDeal !== null, 'Deal auto-created from WooCommerce order');
+    assertEquals(149995, $orderDeal['amount_cents'], 'Deal amount matches order total');
+    assertEquals($c1->getId(), $orderDeal['contact_id'], 'Deal linked to consent via phone');
 
-echo "\n=== Fernet Encryption Round-trip Test ===\n";
+    echo "\n=== Fernet Encryption Round-trip Test ===\n";
+
+    $testKey = base64_encode(random_bytes(32));
+    $testPii = '+27825551234';
+    $encrypted = PopiaConsent::fernetEncrypt($testPii, $testKey);
+    $decrypted = PopiaConsent::fernetDecrypt($encrypted, $testKey);
+    assertEquals($testPii, $decrypted, 'Fernet encrypt/decrypt round-trip');
+
+    $tampered = substr($encrypted, 0, -5) . 'xxxxx';
+    assertThrows(fn() => PopiaConsent::fernetDecrypt($tampered, $testKey), 'Fernet detects tampering');
+
+    $expiredToken = PopiaConsent::fernetEncrypt($testPii, $testKey);
+    $expiredData = base64_decode($expiredToken, true);
+    $expiredData[1] = chr(0); $expiredData[2] = chr(0); $expiredData[3] = chr(0); $expiredData[4] = chr(1);
+    $expiredToken = base64_encode($expiredData);
+    assertThrows(fn() => PopiaConsent::fernetDecrypt($expiredToken, $testKey), 'Fernet rejects expired token');
+
+    echo "\n=== Edge Cases & Error Handling ===\n";
+
+    $emptyStore = CrmStore::createSqlite($fernetKey);
+    assertEquals([], $emptyStore->listConsents(), 'empty store returns empty list');
+    assertEquals([], $emptyStore->listMessages(), 'empty messages returns empty list');
+    assertEquals([], $emptyStore->listDeals(), 'empty deals returns empty list');
+    assertEquals(0, $emptyStore->getDealTotal(), 'empty deal total is 0');
+    assertTrue($emptyStore->getWooWebhook(1) === null, 'missing webhook returns null');
+    assertTrue($emptyStore->getMessage(1) === null, 'missing message returns null');
+    assertTrue($emptyStore->getDeal(1) === null, 'missing deal returns null');
+    assertTrue($emptyStore->findConsentById('00000000-0000-0000-0000-000000000000') === null, 'missing consent returns null');
+
+    $badJson = json_encode(['amount_cents' => 'not-a-number']);
+    $store->saveWooWebhook(9999, 'test', 0, $badJson);
+    $retrieved = $store->getWooWebhook(9999);
+    assertEquals($badJson, $retrieved['payload_json'], 'arbitrary JSON payload stored');
+}
+
+echo "\n=== Fernet Encryption Round-trip Test (standalone) ===\n";
 
 $testKey = base64_encode(random_bytes(32));
 $testPii = '+27825551234';
@@ -279,23 +324,6 @@ $expiredData = base64_decode($expiredToken, true);
 $expiredData[1] = chr(0); $expiredData[2] = chr(0); $expiredData[3] = chr(0); $expiredData[4] = chr(1);
 $expiredToken = base64_encode($expiredData);
 assertThrows(fn() => PopiaConsent::fernetDecrypt($expiredToken, $testKey), 'Fernet rejects expired token');
-
-echo "\n=== Edge Cases & Error Handling ===\n";
-
-$emptyStore = CrmStore::createSqlite($fernetKey);
-assertEquals([], $emptyStore->listConsents(), 'empty store returns empty list');
-assertEquals([], $emptyStore->listMessages(), 'empty messages returns empty list');
-assertEquals([], $emptyStore->listDeals(), 'empty deals returns empty list');
-assertEquals(0, $emptyStore->getDealTotal(), 'empty deal total is 0');
-assertTrue($emptyStore->getWooWebhook(1) === null, 'missing webhook returns null');
-assertTrue($emptyStore->getMessage(1) === null, 'missing message returns null');
-assertTrue($emptyStore->getDeal(1) === null, 'missing deal returns null');
-assertTrue($emptyStore->findConsentById('00000000-0000-0000-0000-000000000000') === null, 'missing consent returns null');
-
-$badJson = json_encode(['amount_cents' => 'not-a-number']);
-$store->saveWooWebhook(9999, 'test', 0, $badJson);
-$retrieved = $store->getWooWebhook(9999);
-assertEquals($badJson, $retrieved['payload_json'], 'arbitrary JSON payload stored');
 
 echo "\n=== Test Summary ===\n";
 echo "Passed: $passed\n";

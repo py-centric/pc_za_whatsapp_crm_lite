@@ -7,7 +7,7 @@ declare(strict_types=1);
 
 namespace PcZaWhatsappCrm;
 
-final class ZarMoney
+final class ZarMoney implements \JsonSerializable
 {
     private int $cents;
 

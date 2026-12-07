@@ -10,7 +10,7 @@ namespace PcZaWhatsappCrm;
 
 use Random\RandomException;
 
-final class PopiaConsent
+final class PopiaConsent implements \JsonSerializable
 {
     private string $id;
     private string $user;
@@ -49,8 +49,13 @@ final class PopiaConsent
         }
         $id = self::generateUuid();
         $encrypted = self::fernetEncrypt($pii, $fernetKey);
-        $blindIndex = hash('sha256', $encrypted);
+        $blindIndex = self::computeBlindIndex($pii);
         return new self($id, $user, $timestamp, $encrypted, $blindIndex);
+    }
+
+    public static function computeBlindIndex(string $pii): string
+    {
+        return hash('sha256', trim($pii));
     }
 
     public static function fromDatabase(
@@ -87,8 +92,7 @@ final class PopiaConsent
 
     public function verifyBlindIndex(string $fernetKey, string $pii): bool
     {
-        $encrypted = self::fernetEncrypt($pii, $fernetKey);
-        $computedIndex = hash('sha256', $encrypted);
+        $computedIndex = self::computeBlindIndex($pii);
         return hash_equals($this->blindIndex, $computedIndex);
     }
 
@@ -161,7 +165,7 @@ final class PopiaConsent
         return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split($hex, 4));
     }
 
-    private static function fernetEncrypt(string $plaintext, string $key): string
+    public static function fernetEncrypt(string $plaintext, string $key): string
     {
         $keyBytes = base64_decode($key, true);
         if ($keyBytes === false || strlen($keyBytes) !== 32) {
@@ -190,7 +194,7 @@ final class PopiaConsent
         return base64_encode($token . $hmac);
     }
 
-    private static function fernetDecrypt(string $token, string $key): string
+    public static function fernetDecrypt(string $token, string $key): string
     {
         $keyBytes = base64_decode($key, true);
         if ($keyBytes === false || strlen($keyBytes) !== 32) {

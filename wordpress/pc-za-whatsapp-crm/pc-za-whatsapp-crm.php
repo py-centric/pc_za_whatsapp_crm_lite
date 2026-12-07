@@ -16,39 +16,110 @@ define('PC_ZA_WHATSAPP_CRM_PLUGIN_URL', plugin_dir_url(__FILE__));
 
 require_once PC_ZA_WHATSAPP_CRM_PLUGIN_DIR . 'includes/class-autoloader.php';
 
-register_activation_hook(__FILE__, ['PcZaWhatsappCrm\Plugin', 'activate']);
-register_deactivation_hook(__FILE__, ['PcZaWhatsappCrm\Plugin', 'deactivate']);
+register_activation_hook(__FILE__, 'pc_za_whatsapp_crm_activate');
+register_deactivation_hook(__FILE__, 'pc_za_whatsapp_crm_deactivate');
 
-add_action('plugins_loaded', ['PcZaWhatsappCrm\Plugin', 'init']);
+add_action('plugins_loaded', 'pc_za_whatsapp_crm_init');
 
-class PcZaWhatsappCrm\Plugin {
+function pc_za_whatsapp_crm_activate(): void {
+    $fernetKey = get_option('pc_za_whatsapp_crm_fernet_key');
+    if (!$fernetKey) {
+        $fernetKey = pc_za_whatsapp_crm_generate_fernet_key();
+        update_option('pc_za_whatsapp_crm_fernet_key', $fernetKey);
+    }
+    pc_za_whatsapp_crm_create_database_tables();
+    flush_rewrite_rules();
+}
+
+function pc_za_whatsapp_crm_deactivate(): void {
+    flush_rewrite_rules();
+}
+
+function pc_za_whatsapp_crm_init(): void {
+    $GLOBALS['pc_za_whatsapp_crm_plugin'] = new PcZaWhatsappCrm_Plugin();
+    $GLOBALS['pc_za_whatsapp_crm_plugin']->registerHooks();
+}
+
+function pc_za_whatsapp_crm_generate_fernet_key(): string {
+    $bytes = random_bytes(32);
+    return base64_encode($bytes);
+}
+
+function pc_za_whatsapp_crm_create_database_tables(): void {
+    global $wpdb;
+    $charset_collate = $wpdb->get_charset_collate();
+
+    $tables = [
+        "{$wpdb->prefix}pc_za_popia_consents" => "
+            CREATE TABLE IF NOT EXISTS `{$wpdb->prefix}pc_za_popia_consents` (
+                `id` CHAR(36) NOT NULL PRIMARY KEY,
+                `user` VARCHAR(255) NOT NULL,
+                `consented_at` BIGINT NOT NULL,
+                `encrypted_pii` TEXT NOT NULL,
+                `blind_index` CHAR(64) NOT NULL,
+                `opted_out_at` BIGINT DEFAULT NULL,
+                UNIQUE KEY `idx_blind_index` (`blind_index`)
+            ) $charset_collate;
+        ",
+        "{$wpdb->prefix}pc_za_whats_messages" => "
+            CREATE TABLE IF NOT EXISTS `{$wpdb->prefix}pc_za_whats_messages` (
+                `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                `wa_id` VARCHAR(255) NOT NULL,
+                `body` TEXT NOT NULL,
+                `from_number` VARCHAR(50) NOT NULL,
+                `to_number` VARCHAR(50) NOT NULL,
+                `timestamp` BIGINT NOT NULL,
+                `status` VARCHAR(20) NOT NULL DEFAULT 'received',
+                `consent_id` CHAR(36) DEFAULT NULL,
+                `created_at` BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
+                KEY `idx_consent` (`consent_id`),
+                KEY `idx_status` (`status`)
+            ) $charset_collate;
+        ",
+        "{$wpdb->prefix}pc_za_deals" => "
+            CREATE TABLE IF NOT EXISTS `{$wpdb->prefix}pc_za_deals` (
+                `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                `name` VARCHAR(255) NOT NULL,
+                `stage` VARCHAR(50) NOT NULL DEFAULT 'new',
+                `amount_cents` BIGINT NOT NULL DEFAULT 0,
+                `contact_id` CHAR(36) DEFAULT NULL,
+                `created_at` BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
+                `updated_at` BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
+                KEY `idx_contact` (`contact_id`)
+            ) $charset_collate;
+        ",
+        "{$wpdb->prefix}pc_za_woo_webhooks" => "
+            CREATE TABLE IF NOT EXISTS `{$wpdb->prefix}pc_za_woo_webhooks` (
+                `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                `order_id` BIGINT NOT NULL,
+                `status` VARCHAR(50) NOT NULL,
+                `total_cents` BIGINT NOT NULL,
+                `payload_json` TEXT NOT NULL,
+                `received_at` BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
+                UNIQUE KEY `idx_order_id` (`order_id`)
+            ) $charset_collate;
+        ",
+    ];
+
+    require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+    foreach ($tables as $table => $sql) {
+        dbDelta($sql);
+    }
+}
+
+class PcZaWhatsappCrm_Plugin {
     private static ?self $instance = null;
     private \PcZaWhatsappCrm\CrmStore $store;
     private string $fernetKey;
 
-    public static function activate(): void {
-        $fernetKey = get_option('pc_za_whatsapp_crm_fernet_key');
-        if (!$fernetKey) {
-            $fernetKey = self::generateFernetKey();
-            update_option('pc_za_whatsapp_crm_fernet_key', $fernetKey);
-        }
-        self::createDatabaseTables();
-        flush_rewrite_rules();
+    public static function getInstance(): ?self {
+        return self::$instance;
     }
 
-    public static function deactivate(): void {
-        flush_rewrite_rules();
-    }
-
-    public static function init(): void {
-        self::$instance = new self();
-        self::$instance->registerHooks();
-    }
-
-    private function __construct() {
+    public function __construct() {
         $this->fernetKey = get_option('pc_za_whatsapp_crm_fernet_key');
         if (!$this->fernetKey) {
-            $this->fernetKey = self::generateFernetKey();
+            $this->fernetKey = pc_za_whatsapp_crm_generate_fernet_key();
             update_option('pc_za_whatsapp_crm_fernet_key', $this->fernetKey);
         }
 
@@ -448,85 +519,12 @@ class PcZaWhatsappCrm\Plugin {
         register_setting('pc_za_whatsapp_crm', 'pc_za_whatsapp_crm_fernet_key');
     }
 
-    private static function createDatabaseTables(): void {
-        global $wpdb;
-        $charset_collate = $wpdb->get_charset_collate();
-
-        $tables = [
-            "{$wpdb->prefix}pc_za_popia_consents" => "
-                CREATE TABLE IF NOT EXISTS `{$wpdb->prefix}pc_za_popia_consents` (
-                    `id` CHAR(36) NOT NULL PRIMARY KEY,
-                    `user` VARCHAR(255) NOT NULL,
-                    `consented_at` BIGINT NOT NULL,
-                    `encrypted_pii` TEXT NOT NULL,
-                    `blind_index` CHAR(64) NOT NULL,
-                    `opted_out_at` BIGINT DEFAULT NULL,
-                    UNIQUE KEY `idx_blind_index` (`blind_index`)
-                ) $charset_collate;
-            ",
-            "{$wpdb->prefix}pc_za_whats_messages" => "
-                CREATE TABLE IF NOT EXISTS `{$wpdb->prefix}pc_za_whats_messages` (
-                    `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-                    `wa_id` VARCHAR(255) NOT NULL,
-                    `body` TEXT NOT NULL,
-                    `from_number` VARCHAR(50) NOT NULL,
-                    `to_number` VARCHAR(50) NOT NULL,
-                    `timestamp` BIGINT NOT NULL,
-                    `status` VARCHAR(20) NOT NULL DEFAULT 'received',
-                    `consent_id` CHAR(36) DEFAULT NULL,
-                    `created_at` BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
-                    KEY `idx_consent` (`consent_id`),
-                    KEY `idx_status` (`status`)
-                ) $charset_collate;
-            ",
-            "{$wpdb->prefix}pc_za_deals" => "
-                CREATE TABLE IF NOT EXISTS `{$wpdb->prefix}pc_za_deals` (
-                    `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-                    `name` VARCHAR(255) NOT NULL,
-                    `stage` VARCHAR(50) NOT NULL DEFAULT 'new',
-                    `amount_cents` BIGINT NOT NULL DEFAULT 0,
-                    `contact_id` CHAR(36) DEFAULT NULL,
-                    `created_at` BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
-                    `updated_at` BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
-                    KEY `idx_contact` (`contact_id`)
-                ) $charset_collate;
-            ",
-            "{$wpdb->prefix}pc_za_woo_webhooks" => "
-                CREATE TABLE IF NOT EXISTS `{$wpdb->prefix}pc_za_woo_webhooks` (
-                    `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-                    `order_id` BIGINT NOT NULL,
-                    `status` VARCHAR(50) NOT NULL,
-                    `total_cents` BIGINT NOT NULL,
-                    `payload_json` TEXT NOT NULL,
-                    `received_at` BIGINT NOT NULL DEFAULT (UNIX_TIMESTAMP()),
-                    UNIQUE KEY `idx_order_id` (`order_id`)
-                ) $charset_collate;
-            ",
-        ];
-
-        require_once ABSPATH . 'wp-admin/includes/upgrade.php';
-        foreach ($tables as $table => $sql) {
-            dbDelta($sql);
-        }
-    }
-
-    private static function generateFernetKey(): string {
-        $bytes = random_bytes(32);
-        return base64_encode($bytes);
-    }
-
-    public static function getInstance(): ?self {
-        return self::$instance;
-    }
-
     public function getStore(): \PcZaWhatsappCrm\CrmStore {
         return $this->store;
     }
 }
 
-namespace PcZaWhatsappCrm;
-
-class Autoloader {
+class PcZaWhatsappCrm_Autoloader {
     public static function register(): void {
         spl_autoload_register([self::class, 'load']);
     }
@@ -544,4 +542,4 @@ class Autoloader {
     }
 }
 
-Autoloader::register();
+PcZaWhatsappCrm_Autoloader::register();

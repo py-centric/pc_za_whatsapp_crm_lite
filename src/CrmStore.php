@@ -1,34 +1,51 @@
 <?php
 /**
- * CrmStore - Database persistence layer for WhatsApp CRM
- * Implements Hexagonal Architecture driven adapter using PDO
- * Supports both SQLite (testing) and MySQL 8 (production)
+ * CrmStore - Database persistence layer for WhatsApp CRM.
+ * Hexagonal driven adapter supporting PDO MySQL 8 (Afrihost cPanel),
+ * PDO SQLite (when pdo_sqlite is loaded), and a zero-extension in-memory fallback.
  */
 declare(strict_types=1);
 
 namespace PcZaWhatsappCrm;
 
 use PDO;
-use PDOException;
 
 final class CrmStore
 {
-    private PDO $pdo;
+    private ?PDO $pdo;
     private string $fernetKey;
+    private bool $inMemory;
 
-    public function __construct(PDO $pdo, string $fernetKey)
+    /** @var array<string, PopiaConsent> */
+    private array $memConsents = [];
+    /** @var array<int, array<string, mixed>> */
+    private array $memMessages = [];
+    /** @var array<int, array<string, mixed>> */
+    private array $memDeals = [];
+    /** @var array<int, array<string, mixed>> */
+    private array $memWebhooks = [];
+    private int $nextMsgId = 1;
+    private int $nextDealId = 1;
+
+    public function __construct(?PDO $pdo, string $fernetKey)
     {
         $this->pdo = $pdo;
         $this->fernetKey = $fernetKey;
-        $this->initializeSchema();
+        $this->inMemory = ($pdo === null);
+        if (!$this->inMemory) {
+            $this->initializeSchema();
+        }
     }
 
     public static function createSqlite(string $fernetKey): self
     {
-        $pdo = new PDO('sqlite::memory:');
-        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-        $pdo->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
-        return new self($pdo, $fernetKey);
+        if (in_array('sqlite', PDO::getAvailableDrivers(), true)) {
+            $pdo = new PDO('sqlite::memory:');
+            $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+            $pdo->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+            return new self($pdo, $fernetKey);
+        }
+        return new self(null, $fernetKey);
     }
 
     public static function createMysql(
@@ -50,19 +67,18 @@ final class CrmStore
 
     private function initializeSchema(): void
     {
+        assert($this->pdo !== null);
         $this->pdo->exec(<<<'SQL'
 CREATE TABLE IF NOT EXISTS popia_consents (
     id CHAR(36) PRIMARY KEY,
     user VARCHAR(255) NOT NULL,
     consented_at INTEGER NOT NULL,
     encrypted_pii TEXT NOT NULL,
-    blind_index CHAR(64) NOT NULL,
-    opted_out_at INTEGER DEFAULT NULL,
-    UNIQUE KEY idx_blind_index (blind_index)
+    blind_index CHAR(64) NOT NULL UNIQUE,
+    opted_out_at INTEGER DEFAULT NULL
 );
 SQL
         );
-
         $this->pdo->exec(<<<'SQL'
 CREATE TABLE IF NOT EXISTS whats_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -73,35 +89,29 @@ CREATE TABLE IF NOT EXISTS whats_messages (
     timestamp INTEGER NOT NULL,
     status VARCHAR(20) NOT NULL DEFAULT 'received',
     consent_id CHAR(36) DEFAULT NULL,
-    created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
-    FOREIGN KEY (consent_id) REFERENCES popia_consents(id)
+    created_at INTEGER NOT NULL
 );
 SQL
         );
-
         $this->pdo->exec(<<<'SQL'
 CREATE TABLE IF NOT EXISTS deals (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name VARCHAR(255) NOT NULL,
-    stage VARCHAR(50) NOT NULL DEFAULT 'new',
-    amount_cents BIGINT NOT NULL DEFAULT 0,
-    contact_id CHAR(36) DEFAULT NULL,
-    created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
-    updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
-    FOREIGN KEY (contact_id) REFERENCES popia_consents(id)
+    title VARCHAR(255) NOT NULL,
+    amount_cents BIGINT NOT NULL,
+    stage VARCHAR(50) NOT NULL DEFAULT 'lead',
+    consent_id CHAR(36) DEFAULT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
 );
 SQL
         );
-
         $this->pdo->exec(<<<'SQL'
 CREATE TABLE IF NOT EXISTS woo_webhooks (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    order_id BIGINT NOT NULL,
+    order_id BIGINT PRIMARY KEY,
     status VARCHAR(50) NOT NULL,
-    total_cents BIGINT NOT NULL,
-    payload_json TEXT NOT NULL,
-    received_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
-    UNIQUE KEY idx_order_id (order_id)
+    amount_cents BIGINT NOT NULL,
+    payload TEXT NOT NULL,
+    received_at INTEGER NOT NULL
 );
 SQL
         );
@@ -109,84 +119,67 @@ SQL
 
     public function saveConsent(PopiaConsent $consent): void
     {
-        $stmt = $this->pdo->prepare(<<<'SQL'
-INSERT INTO popia_consents (id, user, consented_at, encrypted_pii, blind_index, opted_out_at)
-VALUES (:id, :user, :consented_at, :encrypted_pii, :blind_index, :opted_out_at)
-ON CONFLICT(id) DO UPDATE SET
-    opted_out_at = excluded.opted_out_at
-SQL
+        if ($this->inMemory) {
+            $this->memConsents[$consent->getId()] = $consent;
+            return;
+        }
+        assert($this->pdo !== null);
+        $stmt = $this->pdo->prepare(
+            'REPLACE INTO popia_consents (id, user, consented_at, encrypted_pii, blind_index, opted_out_at) VALUES (:id, :user, :consented_at, :encrypted_pii, :blind_index, :opted_out_at)'
         );
+        $data = $consent->toArray();
         $stmt->execute([
-            ':id' => $consent->getId(),
-            ':user' => $consent->getUser(),
-            ':consented_at' => $consent->getConsentedAt(),
-            ':encrypted_pii' => $consent->getEncryptedPii(),
-            ':blind_index' => $consent->getBlindIndex(),
-            ':opted_out_at' => $consent->getOptedOutAt(),
+            ':id' => $data['id'],
+            ':user' => $data['user'],
+            ':consented_at' => $data['consented_at'],
+            ':encrypted_pii' => $data['encrypted_pii'],
+            ':blind_index' => $data['blind_index'],
+            ':opted_out_at' => $data['opted_out_at'],
         ]);
     }
 
     public function findConsentById(string $id): ?PopiaConsent
     {
+        if ($this->inMemory) {
+            return $this->memConsents[$id] ?? null;
+        }
+        assert($this->pdo !== null);
         $stmt = $this->pdo->prepare('SELECT * FROM popia_consents WHERE id = :id');
         $stmt->execute([':id' => $id]);
         $row = $stmt->fetch();
-        if (!$row) {
-            return null;
-        }
-        return PopiaConsent::fromDatabase(
-            $row['id'],
-            $row['user'],
-            (int)$row['consented_at'],
-            $row['encrypted_pii'],
-            $row['blind_index'],
-            $row['opted_out_at'] !== null ? (int)$row['opted_out_at'] : null
-        );
-    }
-
-    public function findConsentByBlindIndex(string $blindIndex): ?PopiaConsent
-    {
-        $stmt = $this->pdo->prepare('SELECT * FROM popia_consents WHERE blind_index = :idx');
-        $stmt->execute([':idx' => $blindIndex]);
-        $row = $stmt->fetch();
-        if (!$row) {
-            return null;
-        }
-        return PopiaConsent::fromDatabase(
-            $row['id'],
-            $row['user'],
-            (int)$row['consented_at'],
-            $row['encrypted_pii'],
-            $row['blind_index'],
-            $row['opted_out_at'] !== null ? (int)$row['opted_out_at'] : null
-        );
+        return $row ? PopiaConsent::fromDatabase($row) : null;
     }
 
     public function findConsentByPhone(string $phone): ?PopiaConsent
     {
-        $encrypted = PopiaConsent::fernetEncrypt($phone, $this->fernetKey);
-        $blindIndex = hash('sha256', $encrypted);
-        return $this->findConsentByBlindIndex($blindIndex);
+        $blind = hash('sha256', trim($phone));
+        if ($this->inMemory) {
+            foreach ($this->memConsents as $c) {
+                if ($c->getBlindIndex() === $blind) {
+                    return $c;
+                }
+            }
+            return null;
+        }
+        assert($this->pdo !== null);
+        $stmt = $this->pdo->prepare('SELECT * FROM popia_consents WHERE blind_index = :blind');
+        $stmt->execute([':blind' => $blind]);
+        $row = $stmt->fetch();
+        return $row ? PopiaConsent::fromDatabase($row) : null;
     }
 
-    public function listConsents(int $limit = 100, int $offset = 0): array
+    /** @return array<int, PopiaConsent> */
+    public function listConsents(int $limit = 50, int $offset = 0): array
     {
-        $stmt = $this->pdo->prepare('SELECT * FROM popia_consents ORDER BY consented_at DESC LIMIT :limit OFFSET :offset');
-        $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
-        $stmt->bindValue(':offset', $offset, PDO::PARAM_INT);
-        $stmt->execute();
-        $results = [];
-        while ($row = $stmt->fetch()) {
-            $results[] = PopiaConsent::fromDatabase(
-                $row['id'],
-                $row['user'],
-                (int)$row['consented_at'],
-                $row['encrypted_pii'],
-                $row['blind_index'],
-                $row['opted_out_at'] !== null ? (int)$row['opted_out_at'] : null
-            );
+        if ($this->inMemory) {
+            return array_slice(array_values($this->memConsents), $offset, $limit);
         }
-        return $results;
+        assert($this->pdo !== null);
+        $stmt = $this->pdo->prepare('SELECT * FROM popia_consents LIMIT :lim OFFSET :off');
+        $stmt->bindValue(':lim', $limit, PDO::PARAM_INT);
+        $stmt->bindValue(':off', $offset, PDO::PARAM_INT);
+        $stmt->execute();
+        return array_map(static fn(array $r) => PopiaConsent::fromDatabase($r), $stmt->fetchAll());
     }
 
     public function saveMessage(
@@ -195,147 +188,221 @@ SQL
         string $from,
         string $to,
         int $timestamp,
-        string $status = 'received',
         ?string $consentId = null
     ): int {
-        $stmt = $this->pdo->prepare(<<<'SQL'
-INSERT INTO whats_messages (wa_id, body, from_number, to_number, timestamp, status, consent_id)
-VALUES (:wa_id, :body, :from_number, :to_number, :timestamp, :status, :consent_id)
-SQL
+        if ($this->inMemory) {
+            $id = $this->nextMsgId++;
+            $this->memMessages[$id] = [
+                'id' => $id,
+                'wa_id' => $waId,
+                'body' => $body,
+                'from_number' => $from,
+                'to_number' => $to,
+                'timestamp' => $timestamp,
+                'status' => 'received',
+                'consent_id' => $consentId,
+                'created_at' => time(),
+            ];
+            return $id;
+        }
+        assert($this->pdo !== null);
+        $stmt = $this->pdo->prepare(
+            'INSERT INTO whats_messages (wa_id, body, from_number, to_number, timestamp, status, consent_id, created_at) VALUES (:wa_id, :body, :f, :t, :ts, :st, :cid, :ca)'
         );
         $stmt->execute([
             ':wa_id' => $waId,
             ':body' => $body,
-            ':from_number' => $from,
-            ':to_number' => $to,
-            ':timestamp' => $timestamp,
-            ':status' => $status,
-            ':consent_id' => $consentId,
+            ':f' => $from,
+            ':t' => $to,
+            ':ts' => $timestamp,
+            ':st' => 'received',
+            ':cid' => $consentId,
+            ':ca' => time(),
         ]);
-        return (int)$this->pdo->lastInsertId();
+        return (int) $this->pdo->lastInsertId();
     }
 
+    /** @return array<string, mixed>|null */
     public function getMessage(int $id): ?array
     {
+        if ($this->inMemory) {
+            return $this->memMessages[$id] ?? null;
+        }
+        assert($this->pdo !== null);
         $stmt = $this->pdo->prepare('SELECT * FROM whats_messages WHERE id = :id');
         $stmt->execute([':id' => $id]);
-        return $stmt->fetch() ?: null;
+        $row = $stmt->fetch();
+        return $row ?: null;
     }
 
-    public function listMessages(int $limit = 50, int $offset = 0, ?string $status = null): array
+    /** @return array<int, array<string, mixed>> */
+    public function listMessages(int $limit = 50, int $offset = 0): array
     {
-        $sql = 'SELECT * FROM whats_messages';
-        $params = [];
-        if ($status !== null) {
-            $sql .= ' WHERE status = :status';
-            $params[':status'] = $status;
+        if ($this->inMemory) {
+            return array_slice(array_values($this->memMessages), $offset, $limit);
         }
-        $sql .= ' ORDER BY timestamp DESC LIMIT :limit OFFSET :offset';
-        $stmt = $this->pdo->prepare($sql);
-        foreach ($params as $key => $val) {
-            $stmt->bindValue($key, $val);
-        }
-        $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
-        $stmt->bindValue(':offset', $offset, PDO::PARAM_INT);
+        assert($this->pdo !== null);
+        $stmt = $this->pdo->prepare('SELECT * FROM whats_messages ORDER BY id DESC LIMIT :lim OFFSET :off');
+        $stmt->bindValue(':lim', $limit, PDO::PARAM_INT);
+        $stmt->bindValue(':off', $offset, PDO::PARAM_INT);
         $stmt->execute();
         return $stmt->fetchAll();
     }
 
-    public function updateMessageStatus(int $id, string $status): bool
+    public function updateMessageStatus(int $id, string $status): void
     {
-        $stmt = $this->pdo->prepare('UPDATE whats_messages SET status = :status WHERE id = :id');
-        $stmt->execute([':status' => $status, ':id' => $id]);
-        return $stmt->rowCount() > 0;
+        if ($this->inMemory) {
+            if (isset($this->memMessages[$id])) {
+                $this->memMessages[$id]['status'] = $status;
+            }
+            return;
+        }
+        assert($this->pdo !== null);
+        $stmt = $this->pdo->prepare('UPDATE whats_messages SET status = :st WHERE id = :id');
+        $stmt->execute([':st' => $status, ':id' => $id]);
     }
 
-    public function createDeal(string $name, int $amountCents, ?string $contactId = null): int
+    public function createDeal(string $title, int $amountCents, ?string $consentId = null, string $stage = 'lead'): int
     {
-        $stmt = $this->pdo->prepare(<<<'SQL'
-INSERT INTO deals (name, stage, amount_cents, contact_id)
-VALUES (:name, 'new', :amount_cents, :contact_id)
-SQL
+        $now = time();
+        if ($this->inMemory) {
+            $id = $this->nextDealId++;
+            $this->memDeals[$id] = [
+                'id' => $id,
+                'title' => $title,
+                'amount_cents' => $amountCents,
+                'stage' => $stage,
+                'consent_id' => $consentId,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ];
+            return $id;
+        }
+        assert($this->pdo !== null);
+        $stmt = $this->pdo->prepare(
+            'INSERT INTO deals (title, amount_cents, stage, consent_id, created_at, updated_at) VALUES (:t, :a, :s, :c, :ca, :ua)'
         );
         $stmt->execute([
-            ':name' => $name,
-            ':amount_cents' => $amountCents,
-            ':contact_id' => $contactId,
+            ':t' => $title,
+            ':a' => $amountCents,
+            ':s' => $stage,
+            ':c' => $consentId,
+            ':ca' => $now,
+            ':ua' => $now,
         ]);
-        return (int)$this->pdo->lastInsertId();
+        return (int) $this->pdo->lastInsertId();
     }
 
+    /** @return array<string, mixed>|null */
     public function getDeal(int $id): ?array
     {
+        if ($this->inMemory) {
+            return $this->memDeals[$id] ?? null;
+        }
+        assert($this->pdo !== null);
         $stmt = $this->pdo->prepare('SELECT * FROM deals WHERE id = :id');
         $stmt->execute([':id' => $id]);
-        return $stmt->fetch() ?: null;
+        $row = $stmt->fetch();
+        return $row ?: null;
     }
 
-    public function updateDeal(int $id, array $fields): bool
+    /** @param array<string, mixed> $fields */
+    public function updateDeal(int $id, array $fields): void
     {
-        $allowed = ['name', 'stage', 'amount_cents', 'contact_id'];
-        $setParts = [];
-        $params = [':id' => $id];
-        foreach ($fields as $key => $value) {
-            if (!in_array($key, $allowed, true)) {
-                continue;
+        if ($this->inMemory) {
+            if (isset($this->memDeals[$id])) {
+                foreach (['title', 'amount_cents', 'stage', 'consent_id'] as $k) {
+                    if (array_key_exists($k, $fields)) {
+                        $this->memDeals[$id][$k] = $fields[$k];
+                    }
+                }
+                $this->memDeals[$id]['updated_at'] = time();
             }
-            $setParts[] = "{$key} = :{$key}";
-            $params[":{$key}"] = $value;
+            return;
         }
-        if (empty($setParts)) {
-            return false;
+        assert($this->pdo !== null);
+        $sets = [];
+        $params = [':id' => $id, ':ua' => time()];
+        foreach (['title', 'amount_cents', 'stage', 'consent_id'] as $k) {
+            if (array_key_exists($k, $fields)) {
+                $sets[] = "{$k} = :{$k}";
+                $params[":{$k}"] = $fields[$k];
+            }
         }
-        $setParts[] = 'updated_at = strftime("%s", "now")';
-        $sql = 'UPDATE deals SET ' . implode(', ', $setParts) . ' WHERE id = :id';
-        $stmt = $this->pdo->prepare($sql);
-        return $stmt->execute($params);
+        if ($sets) {
+            $sets[] = 'updated_at = :ua';
+            $sql = 'UPDATE deals SET ' . implode(', ', $sets) . ' WHERE id = :id';
+            $this->pdo->prepare($sql)->execute($params);
+        }
     }
 
+    /** @return array<int, array<string, mixed>> */
     public function listDeals(int $limit = 50, int $offset = 0): array
     {
-        $stmt = $this->pdo->prepare('SELECT * FROM deals ORDER BY created_at DESC LIMIT :limit OFFSET :offset');
-        $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
-        $stmt->bindValue(':offset', $offset, PDO::PARAM_INT);
+        if ($this->inMemory) {
+            return array_slice(array_values($this->memDeals), $offset, $limit);
+        }
+        assert($this->pdo !== null);
+        $stmt = $this->pdo->prepare('SELECT * FROM deals ORDER BY id DESC LIMIT :lim OFFSET :off');
+        $stmt->bindValue(':lim', $limit, PDO::PARAM_INT);
+        $stmt->bindValue(':off', $offset, PDO::PARAM_INT);
         $stmt->execute();
         return $stmt->fetchAll();
     }
 
     public function getDealTotal(): int
     {
-        $stmt = $this->pdo->query('SELECT COALESCE(SUM(amount_cents), 0) as total FROM deals');
-        $row = $stmt->fetch();
-        return (int)$row['total'];
+        if ($this->inMemory) {
+            $sum = 0;
+            foreach ($this->memDeals as $d) {
+                $sum += (int) $d['amount_cents'];
+            }
+            return $sum;
+        }
+        assert($this->pdo !== null);
+        return (int) ($this->pdo->query('SELECT COALESCE(SUM(amount_cents), 0) FROM deals')->fetchColumn() ?: 0);
     }
 
-    public function saveWooWebhook(int $orderId, string $status, int $totalCents, string $payloadJson): void
+    public function saveWooWebhook(int $orderId, string $status, int $amountCents, string $payload): void
     {
-        $stmt = $this->pdo->prepare(<<<'SQL'
-INSERT INTO woo_webhooks (order_id, status, total_cents, payload_json)
-VALUES (:order_id, :status, :total_cents, :payload_json)
-ON CONFLICT(order_id) DO UPDATE SET
-    status = excluded.status,
-    total_cents = excluded.total_cents,
-    payload_json = excluded.payload_json,
-    received_at = strftime("%s", "now")
-SQL
+        if ($this->inMemory) {
+            $this->memWebhooks[$orderId] = [
+                'order_id' => $orderId,
+                'status' => $status,
+                'amount_cents' => $amountCents,
+                'payload' => $payload,
+                'received_at' => time(),
+            ];
+            return;
+        }
+        assert($this->pdo !== null);
+        $stmt = $this->pdo->prepare(
+            'REPLACE INTO woo_webhooks (order_id, status, amount_cents, payload, received_at) VALUES (:oid, :st, :ac, :pl, :ra)'
         );
         $stmt->execute([
-            ':order_id' => $orderId,
-            ':status' => $status,
-            ':total_cents' => $totalCents,
-            ':payload_json' => $payloadJson,
+            ':oid' => $orderId,
+            ':st' => $status,
+            ':ac' => $amountCents,
+            ':pl' => $payload,
+            ':ra' => time(),
         ]);
     }
 
+    /** @return array<string, mixed>|null */
     public function getWooWebhook(int $orderId): ?array
     {
-        $stmt = $this->pdo->prepare('SELECT * FROM woo_webhooks WHERE order_id = :order_id');
-        $stmt->execute([':order_id' => $orderId]);
-        return $stmt->fetch() ?: null;
+        if ($this->inMemory) {
+            return $this->memWebhooks[$orderId] ?? null;
+        }
+        assert($this->pdo !== null);
+        $stmt = $this->pdo->prepare('SELECT * FROM woo_webhooks WHERE order_id = :oid');
+        $stmt->execute([':oid' => $orderId]);
+        $row = $stmt->fetch();
+        return $row ?: null;
     }
 
-    public function getPdo(): PDO
+    public function getFernetKey(): string
     {
-        return $this->pdo;
+        return $this->fernetKey;
     }
 }
