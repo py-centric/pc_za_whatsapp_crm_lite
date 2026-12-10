@@ -2,7 +2,7 @@
 name = "pc_za_whatsapp_crm_lite"
 layer = "layer3_consumer_blueprints"
 layer_code = "L3"
-version = "0.1.0"
+version = "1.0.0"
 engagement_tier = "client"
 license_posture = "osi-permissive"
 license = "MIT"
