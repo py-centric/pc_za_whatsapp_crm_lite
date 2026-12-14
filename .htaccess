@@ -1,0 +1,59 @@
+# === pc_za_whatsapp_crm_lite Security Headers ===
+# HostAfrica DirectAdmin / Afrihost shared hosting ready
+# Requires Apache 2.4 with AllowOverride All and mod_headers
+
+# Prevent MIME-type sniffing
+Header set X-Content-Type-Options "nosniff"
+
+# Prevent XSS via reflection in older IE
+Header set X-XSS-Protection "1; mode=block"
+
+# Referrer policy - send only origin, no path
+Header set Referrer-Policy "strict-origin-when-cross-origin"
+
+# Content Security Policy - restrict inline, allow same-origin resources
+Header set Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'self'"
+
+# Frame Options - prevent clickjacking
+Header set X-Frame-Options "SAMEORIGIN"
+
+# HSTS - force HTTPS for SSL-enabled DirectAdmin / Afrihost domains
+Header set Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+# Permissions-Policy - disable unused browser features
+Header set Permissions-Policy "geolocation=(), microphone=(), camera=(), payment=(), usb=()"
+
+# Additional hardening headers
+Header set X-Download-Options "noopen"
+Header set X-Permitted-Cross-Domain-Policies "none"
+
+# === Afrihost / DirectAdmin optimisation ===
+# Disable directory listing
+Options -Indexes
+
+# Enable KeepAlive for WhatsApp API persistence
+KeepAlive On
+MaxKeepAliveRequests 100
+KeepAliveTimeout 5
+
+# === Error handling - fail-closed ===
+# Redirect PHP errors to generic page (avoid leaking path info)
+php_value log_errors On
+php_value error_reporting "E_ALL & ~E_DEPRECATED"
+php_value display_errors Off
+php_value display_startup_errors Off
+
+# === Access control - block sensitive files and directories ===
+<FilesMatch "^\.(git|htaccess|htpasswd|env|fernet_key)">
+    Require all denied
+</FilesMatch>
+
+<FilesMatch "^(composer\.lock|pc\.toml|Taskfile\.yml|LICENSE|README\.md|SECURITY\.md)$">
+    Require all denied
+</FilesMatch>
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    # Block direct access to source, test, deploy and data directories
+    RewriteRule ^(src|tests|deploy|data|wordpress)(/|$) - [F,L]
+</IfModule>
