@@ -345,6 +345,7 @@ $html = <<<'HTML'
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="dark light">
 <title>pc_za_whatsapp_crm_lite - Admin Workspace</title>
 <style>
 :root {
@@ -479,7 +480,20 @@ a:hover { text-decoration: underline; }
 .header-brand h1 { font-size: 1.125rem; font-weight: 700; letter-spacing: -0.02em; }
 .header-actions { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
 
-.app-main { display: grid; grid-template-columns: 260px 1fr; min-height: calc(100vh - 56px); }
+.app-main { display: grid; grid-template-columns: 260px minmax(0, 1fr); min-height: calc(100vh - 56px); }
+@media (max-width: 768px) {
+  .app-main { grid-template-columns: minmax(0, 1fr); }
+  .app-sidebar {
+    position: static; height: auto; border-right: none;
+    border-bottom: 1px solid var(--border-primary);
+    flex-direction: row; overflow-x: auto; padding: 0.65rem 0.75rem; gap: 0.75rem;
+  }
+  .sidebar-section { flex-direction: row; align-items: center; gap: 0.4rem; }
+  .sidebar-section-label { display: none; }
+  .nav-list { flex-direction: row; gap: 0.35rem; }
+  .nav-link { white-space: nowrap; padding: 0.45rem 0.65rem; }
+  .app-content { padding: 0.875rem; }
+}
 
 /* Sidebar */
 .app-sidebar { 
@@ -733,7 +747,7 @@ td.code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   display: flex; gap: 0.5rem; padding: 1rem; border-top: 1px solid var(--border-primary); 
   background: var(--bg-tertiary); border-radius: 0 0 var(--radius-lg) var(--radius-lg);
 }
-.composer-input { flex: 1; background: var(--input-bg); border: 1px solid var(--border-primary); color: var(--fg-primary); padding: 0.625rem 0.875rem; border-radius: var(--radius-md); font-size: 0.875rem; font-family: inherit; resize: none; min-height: 44px; max-height: 120px; }
+.composer-input { flex: 1; field-sizing: content; background: var(--input-bg); border: 1px solid var(--border-primary); color: var(--fg-primary); padding: 0.625rem 0.875rem; border-radius: var(--radius-md); font-size: 0.875rem; font-family: inherit; resize: none; min-height: 44px; max-height: 120px; }
 .composer-input:focus { outline: none; border-color: var(--accent-primary); box-shadow: var(--focus-ring); }
 .composer-btn { padding: 0.625rem 1rem; background: var(--accent-primary); color: #000; border: none; border-radius: var(--radius-md); font-weight: 600; cursor: pointer; transition: background var(--transition-fast); align-self: flex-end; }
 .composer-btn:hover { background: var(--royal-violet-dim); }
@@ -844,11 +858,14 @@ td.code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 .w-full { width: 100%; }
 
 /* Scrollbar */
-::-webkit-scrollbar { width: 8px; height: 8px; }
-::-webkit-scrollbar-track { background: var(--bg-primary); }
-::-webkit-scrollbar-thumb { background: var(--border-secondary); border-radius: 4px; }
-::-webkit-scrollbar-thumb:hover { background: var(--fg-muted); }
-::-webkit-scrollbar-corner { background: var(--bg-primary); }
+* { scrollbar-width: thin; scrollbar-color: var(--border-secondary) var(--bg-primary); }
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: var(--bg-primary); }
+  ::-webkit-scrollbar-thumb { background: var(--border-secondary); border-radius: 4px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--fg-muted); }
+  ::-webkit-scrollbar-corner { background: var(--bg-primary); }
+}
 </style>
 </head>
 <body>
@@ -1451,6 +1468,7 @@ td.code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   // ---- Theme Management ----
   function applyTheme(theme) {
     document.documentElement.setAttribute('data-theme', theme);
+    document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', theme === 'light' ? 'light' : 'dark');
     state.theme = theme;
     els.themeBtns.forEach(btn => {
       const active = btn.dataset.theme === theme;
@@ -2073,6 +2091,7 @@ td.code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     // Inbox
     els.btnRefreshInbox.addEventListener('click', () => loadConversations());
     els.composerInput.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         handleSendMessage();
@@ -2147,11 +2166,13 @@ td.code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       }
     });
     
-    // Auto-resize composer
-    els.composerInput.addEventListener('input', function() {
-      this.style.height = 'auto';
-      this.style.height = Math.min(this.scrollHeight, 120) + 'px';
-    });
+    // Auto-resize composer (native field-sizing: content fallback)
+    if (!window.CSS?.supports?.('field-sizing', 'content')) {
+      els.composerInput.addEventListener('input', function() {
+        this.style.height = 'auto';
+        this.style.height = Math.min(this.scrollHeight, 120) + 'px';
+      });
+    }
   }
 
   // ---- ZarMoney Client-Side ----
